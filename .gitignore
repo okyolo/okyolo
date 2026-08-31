@@ -1,0 +1,66 @@
+# Build outputs
+bin/
+obj/
+TestResults/
+
+# User and IDE state
+.vs/
+.vscode/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+
+# Environment and local secrets
+.env
+.env.*
+*.secret
+*.secrets
+secrets.*
+credentials.*
+*.pem
+*.pfx
+*.p12
+*.key
+
+# User data, backups, and local archives
+uploads/
+upload/
+data/
+logs/
+cache/
+tmp/
+temp/
+backups/
+backup/
+*.db
+*.sqlite
+*.sqlite3
+*.mdf
+*.ldf
+*.bak
+*.backup
+*.dump
+*.sql
+*.zip
+*.7z
+*.rar
+*.tar
+*.gz
+
+# Publish outputs
+publish/
+single-file/
+
+# Local tooling state
+.codegraph/
+.planning/
+
+# OS files
+Thumbs.db
+Desktop.ini

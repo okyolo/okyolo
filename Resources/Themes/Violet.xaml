@@ -1,0 +1,27 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Color x:Key="WindowBg">#1c1630</Color>
+    <Color x:Key="HeaderBg">#2a2240</Color>
+    <Color x:Key="ContentBg">#1c1630</Color>
+    <Color x:Key="Accent">#7c4ac9</Color>
+    <Color x:Key="AccentSoft">#403468</Color>
+    <Color x:Key="TextColor">#d8ccf0</Color>
+    <Color x:Key="MutedText">#9080b8</Color>
+    <Color x:Key="ItemHover">#262040</Color>
+    <Color x:Key="ItemBorder">#403460</Color>
+    <Color x:Key="Danger">#c0392b</Color>
+    <Color x:Key="Success">#4e8a6a</Color>
+    <Color x:Key="Warning">#c8a817</Color>
+    <SolidColorBrush x:Key="WindowBgBrush" Color="{StaticResource WindowBg}"/>
+    <SolidColorBrush x:Key="HeaderBgBrush" Color="{StaticResource HeaderBg}"/>
+    <SolidColorBrush x:Key="ContentBgBrush" Color="{StaticResource ContentBg}"/>
+    <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource Accent}"/>
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="{StaticResource AccentSoft}"/>
+    <SolidColorBrush x:Key="TextBrush" Color="{StaticResource TextColor}"/>
+    <SolidColorBrush x:Key="MutedTextBrush" Color="{StaticResource MutedText}"/>
+    <SolidColorBrush x:Key="ItemHoverBrush" Color="{StaticResource ItemHover}"/>
+    <SolidColorBrush x:Key="ItemBorderBrush" Color="{StaticResource ItemBorder}"/>
+    <SolidColorBrush x:Key="DangerBrush" Color="{StaticResource Danger}"/>
+    <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource Success}"/>
+    <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource Warning}"/>
+</ResourceDictionary>
