@@ -64,3 +64,8 @@ single-file/
 # OS files
 Thumbs.db
 Desktop.ini
+
+# Agent / accidental folders
+.agents/
+.learnings/
+%SystemDrive%/

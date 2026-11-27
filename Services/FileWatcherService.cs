@@ -3,63 +3,166 @@ using System.IO;
 namespace DesktopIconManager.Services;
 
 /// <summary>
-/// Monitors root directory and category folders for changes.
-/// Uses FileSystemWatcher for fast updates and snapshot polling as a fallback.
+/// Watches the root category list and each category's direct children.
+/// Deliberately ignores deeper descendants so large project trees cannot cause refresh storms.
 /// </summary>
-public class FileWatcherService : IDisposable
+public sealed class FileWatcherService : IDisposable
 {
     private readonly string _rootDir;
     private readonly Action _onChanged;
-    private readonly CancellationTokenSource _cts = new();
     private readonly object _syncRoot = new();
-    private FileSystemWatcher? _watcher;
-    private Task? _pollTask;
+    private readonly Dictionary<string, FileSystemWatcher> _categoryWatchers =
+        new(StringComparer.OrdinalIgnoreCase);
+    private FileSystemWatcher? _rootWatcher;
     private CancellationTokenSource? _debounceCts;
-    private string _lastSnapshot = string.Empty;
     private bool _disposed;
 
-    private const int PollIntervalMs = 1500;
     private const int DebounceMs = 500;
 
     public FileWatcherService(string rootDir, Action onChanged)
     {
         _rootDir = rootDir;
         _onChanged = onChanged;
-        _lastSnapshot = CaptureSnapshot();
-
-        StartWatcher();
+        InitializeWatchers();
     }
 
-    private void StartWatcher()
+    private void InitializeWatchers()
     {
-        if (!Directory.Exists(_rootDir)) return;
+        lock (_syncRoot)
+        {
+            if (_disposed || !Directory.Exists(_rootDir))
+                return;
 
+            _rootWatcher = CreateRootWatcher();
+            if (_rootWatcher != null)
+                _rootWatcher.EnableRaisingEvents = true;
+            SynchronizeCategoryWatchersLocked();
+        }
+    }
+
+    private FileSystemWatcher? CreateRootWatcher()
+    {
         try
         {
-            _watcher = new FileSystemWatcher(_rootDir)
+            var watcher = new FileSystemWatcher(_rootDir)
             {
-                IncludeSubdirectories = true,
-                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName |
-                               NotifyFilters.LastWrite | NotifyFilters.Size,
-                EnableRaisingEvents = true,
+                IncludeSubdirectories = false,
+                NotifyFilter = NotifyFilters.DirectoryName,
+                EnableRaisingEvents = false,
             };
-
-            _watcher.Created += OnWatcherEvent;
-            _watcher.Deleted += OnWatcherEvent;
-            _watcher.Renamed += OnWatcherEvent;
-            _watcher.Changed += OnWatcherEvent;
+            watcher.Created += OnRootChanged;
+            watcher.Deleted += OnRootChanged;
+            watcher.Renamed += OnRootChanged;
+            watcher.Error += OnWatcherError;
+            return watcher;
         }
         catch
         {
-            // watcher not critical, polling will catch changes
+            return null;
         }
-
-        _pollTask = Task.Run(PollLoopAsync, _cts.Token);
     }
 
-    private void OnWatcherEvent(object sender, FileSystemEventArgs e)
+    private FileSystemWatcher? CreateCategoryWatcher(string categoryDir)
     {
+        try
+        {
+            var watcher = new FileSystemWatcher(categoryDir)
+            {
+                IncludeSubdirectories = false,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName |
+                               NotifyFilters.LastWrite | NotifyFilters.Size,
+                EnableRaisingEvents = false,
+            };
+            watcher.Created += OnCategoryChanged;
+            watcher.Deleted += OnCategoryChanged;
+            watcher.Renamed += OnCategoryChanged;
+            watcher.Changed += OnCategoryChanged;
+            watcher.Error += OnWatcherError;
+            watcher.EnableRaisingEvents = true;
+            return watcher;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void OnRootChanged(object sender, FileSystemEventArgs e)
+    {
+        lock (_syncRoot)
+        {
+            if (_disposed)
+                return;
+            SynchronizeCategoryWatchersLocked();
+        }
         ScheduleRefresh();
+    }
+
+    private void OnCategoryChanged(object sender, FileSystemEventArgs e)
+    {
+        // A deep change can update its direct parent directory's LastWrite timestamp.
+        // Ignore Changed notifications for directories while preserving direct create/delete/rename.
+        if (e.ChangeType == WatcherChangeTypes.Changed && Directory.Exists(e.FullPath))
+            return;
+
+        ScheduleRefresh();
+    }
+
+    private void OnWatcherError(object sender, ErrorEventArgs e)
+    {
+        RebuildWatchers();
+        ScheduleRefresh();
+    }
+
+    private void SynchronizeCategoryWatchersLocked()
+    {
+        string[] categoryDirs;
+        try
+        {
+            categoryDirs = Directory.GetDirectories(_rootDir, "*", SearchOption.TopDirectoryOnly);
+        }
+        catch
+        {
+            return;
+        }
+
+        var current = new HashSet<string>(categoryDirs, StringComparer.OrdinalIgnoreCase);
+        foreach (var removed in _categoryWatchers.Keys.Where(path => !current.Contains(path)).ToList())
+        {
+            _categoryWatchers[removed].Dispose();
+            _categoryWatchers.Remove(removed);
+        }
+
+        foreach (var categoryDir in categoryDirs)
+        {
+            if (_categoryWatchers.ContainsKey(categoryDir))
+                continue;
+            var watcher = CreateCategoryWatcher(categoryDir);
+            if (watcher != null)
+                _categoryWatchers.Add(categoryDir, watcher);
+        }
+    }
+
+    private void RebuildWatchers()
+    {
+        lock (_syncRoot)
+        {
+            if (_disposed)
+                return;
+
+            _rootWatcher?.Dispose();
+            _rootWatcher = null;
+            foreach (var watcher in _categoryWatchers.Values)
+                watcher.Dispose();
+            _categoryWatchers.Clear();
+
+            if (!Directory.Exists(_rootDir))
+                return;
+            _rootWatcher = CreateRootWatcher();
+            if (_rootWatcher != null)
+                _rootWatcher.EnableRaisingEvents = true;
+            SynchronizeCategoryWatchersLocked();
+        }
     }
 
     private void ScheduleRefresh()
@@ -67,87 +170,58 @@ public class FileWatcherService : IDisposable
         CancellationTokenSource debounceCts;
         lock (_syncRoot)
         {
+            if (_disposed)
+                return;
             _debounceCts?.Cancel();
-            _debounceCts?.Dispose();
-            _debounceCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
-            debounceCts = _debounceCts;
+            debounceCts = new CancellationTokenSource();
+            _debounceCts = debounceCts;
         }
 
-        _ = DebounceNotifyAsync(debounceCts.Token);
+        _ = DebounceNotifyAsync(debounceCts);
     }
 
-    private async Task DebounceNotifyAsync(CancellationToken token)
+    private async Task DebounceNotifyAsync(CancellationTokenSource debounceCts)
     {
         try
         {
-            await Task.Delay(DebounceMs, token);
-            _lastSnapshot = CaptureSnapshot();
-            _onChanged();
-        }
-        catch (OperationCanceledException) { }
-    }
-
-    private async Task PollLoopAsync()
-    {
-        var token = _cts.Token;
-        while (!token.IsCancellationRequested)
-        {
-            try
+            await Task.Delay(DebounceMs, debounceCts.Token).ConfigureAwait(false);
+            lock (_syncRoot)
             {
-                await Task.Delay(PollIntervalMs, token);
-                var snapshot = CaptureSnapshot();
-                if (!string.Equals(snapshot, _lastSnapshot, StringComparison.Ordinal))
-                {
-                    _lastSnapshot = snapshot;
-                    ScheduleRefresh();
-                }
+                if (_disposed || !ReferenceEquals(_debounceCts, debounceCts))
+                    return;
+                _debounceCts = null;
+                _onChanged();
             }
-            catch (TaskCanceledException) { break; }
         }
-    }
-
-    private string CaptureSnapshot()
-    {
-        try
+        catch (OperationCanceledException)
         {
-            if (!Directory.Exists(_rootDir))
-                return string.Empty;
-
-            var entries = Directory
-                .EnumerateFileSystemEntries(_rootDir, "*", SearchOption.AllDirectories)
-                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
-                .Select(path =>
-                {
-                    if (Directory.Exists(path))
-                    {
-                        var dirInfo = new DirectoryInfo(path);
-                        return $"{path}|D|{dirInfo.LastWriteTimeUtc.Ticks}";
-                    }
-
-                    var fileInfo = new FileInfo(path);
-                    return $"{path}|F|{fileInfo.Length}|{fileInfo.LastWriteTimeUtc.Ticks}";
-                });
-
-            return string.Join('\n', entries);
         }
-        catch
+        catch (Exception ex)
         {
-            return string.Empty;
+            System.Diagnostics.Debug.WriteLine($"File watcher callback failed: {ex}");
+        }
+        finally
+        {
+            debounceCts.Dispose();
         }
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _cts.Cancel();
         lock (_syncRoot)
         {
+            if (_disposed)
+                return;
+            _disposed = true;
+
+            _rootWatcher?.Dispose();
+            _rootWatcher = null;
+            foreach (var watcher in _categoryWatchers.Values)
+                watcher.Dispose();
+            _categoryWatchers.Clear();
+
             _debounceCts?.Cancel();
-            _debounceCts?.Dispose();
             _debounceCts = null;
         }
-        _watcher?.Dispose();
-        _cts.Dispose();
     }
 }

@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Text.Json;
 using DesktopIconManager.Models;
 
@@ -13,6 +13,7 @@ public class ConfigManager : IDisposable
     private readonly string _configDir;
     private readonly string _configPath;
     private Config _config = new();
+    private bool _loadedFromBackup;
     private readonly JsonSerializerOptions _jsonOptions = new()
     {
         WriteIndented = true,
@@ -22,11 +23,13 @@ public class ConfigManager : IDisposable
     private static readonly HashSet<char> InvalidFolderChars =
         new(Path.GetInvalidFileNameChars().Concat(new[] { '<', '>', ':', '"', '/', '\\', '|', '?', '*' }));
 
-    public ConfigManager(IconExtractor iconExtractor)
+    public ConfigManager(IconExtractor iconExtractor) : this(iconExtractor, null) { }
+
+    internal ConfigManager(IconExtractor iconExtractor, string? configDirectory)
     {
         _iconExtractor = iconExtractor;
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        _configDir = Path.Combine(appData, "DHL-DesktopIcons");
+        _configDir = configDirectory ?? Path.Combine(appData, "DHL-DesktopIcons");
         _configPath = Path.Combine(_configDir, "config.json");
         Directory.CreateDirectory(_configDir);
         Load();
@@ -38,27 +41,61 @@ public class ConfigManager : IDisposable
 
     public void Load()
     {
+        _loadedFromBackup = false;
+        if (TryLoadConfig(_configPath, out var config))
+            _config = config!;
+        else if (TryLoadConfig(_configPath + ".bak", out config))
+        {
+            _config = config!;
+            _loadedFromBackup = true;
+        }
+        else
+            _config = new Config();
+        RefreshCategoriesFromDisk();
+    }
+
+    private static bool TryLoadConfig(string path, out Config? config)
+    {
         try
         {
-            var json = File.ReadAllText(_configPath);
-            _config = JsonSerializer.Deserialize<Config>(json) ?? new Config();
+            config = JsonSerializer.Deserialize<Config>(File.ReadAllText(path));
+            return config != null;
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            _config = new Config();
+            config = null;
+            return false;
         }
-        RefreshCategoriesFromDisk();
     }
 
     public void Save()
     {
+        var tempPath = _configPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             Directory.CreateDirectory(_configDir);
-            var json = JsonSerializer.Serialize(_config, _jsonOptions);
-            File.WriteAllText(_configPath, json);
+            // Finish and flush a separate file before replacing the last valid settings.
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(stream, _config, _jsonOptions);
+                stream.Flush(flushToDisk: true);
+            }
+            if (File.Exists(_configPath) && !_loadedFromBackup)
+                File.Replace(tempPath, _configPath, _configPath + ".bak");
+            else
+                File.Move(tempPath, _configPath, overwrite: true);
+            _loadedFromBackup = false;
         }
-        catch { /* silently handle write errors */ }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceError("Unable to save desktop configuration: {0}", ex);
+        }
+        finally
+        {
+            try { File.Delete(tempPath); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 
     // ========== Root Directory ==========

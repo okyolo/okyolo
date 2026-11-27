@@ -70,10 +70,12 @@ public partial class MainWindow : Window
     private double FreeColumnStep => _cellSize + IconColumnGap;
     private double FreeRowStep => _cellSize + IconRowGap;
 
-    public MainWindow()
+    public MainWindow() : this(null) { }
+
+    internal MainWindow(string? configDirectory)
     {
         _iconExtractor = new IconExtractor();
-        _configMgr = new ConfigManager(_iconExtractor);
+        _configMgr = new ConfigManager(_iconExtractor, configDirectory);
         _cellSize = Config.IconSize;
 
         InitializeComponent();
@@ -115,7 +117,7 @@ public partial class MainWindow : Window
 
         LocationChanged += (_, _) =>
         {
-            if (Config.LockGeometry) return;
+            if (!IsLoaded || Config.LockGeometry || WindowState != WindowState.Normal) return;
 
             // 限制窗口不超出工作区
             var wa = SystemParameters.WorkArea;
@@ -124,18 +126,25 @@ public partial class MainWindow : Window
             if (Top + ActualHeight > wa.Bottom) Top = wa.Bottom - ActualHeight;
             if (Left + ActualWidth > wa.Right) Left = wa.Right - ActualWidth;
 
-            if (_saveTimer == null)
-            {
-                _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-                _saveTimer.Tick += (_, _) =>
-                {
-                    _saveTimer.Stop();
-                    SaveGeometry();
-                };
-            }
-            _saveTimer.Stop();
-            _saveTimer.Start();
+            ScheduleGeometrySave();
         };
+        SizeChanged += (_, _) => ScheduleGeometrySave();
+    }
+
+    private void ScheduleGeometrySave()
+    {
+        if (!IsLoaded || WindowState != WindowState.Normal) return;
+        if (_saveTimer == null)
+        {
+            _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+            _saveTimer.Tick += (_, _) =>
+            {
+                _saveTimer.Stop();
+                SaveGeometry();
+            };
+        }
+        _saveTimer.Stop();
+        _saveTimer.Start();
     }
 
     private void MoveBtn_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -179,6 +188,12 @@ public partial class MainWindow : Window
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        // Flush pending changes before Windows ends the session or a native drag/resize ends.
+        if (msg is 0x0011 or 0x0232) // WM_QUERYENDSESSION / WM_EXITSIZEMOVE
+        {
+            _saveTimer?.Stop();
+            SaveGeometry();
+        }
         if (!Config.LockGeometry)
             return IntPtr.Zero;
 
@@ -207,9 +222,15 @@ public partial class MainWindow : Window
         Application.Current.Shutdown();
     }
 
-    protected override void OnClosed(EventArgs e)
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
         SaveGeometry();
+        base.OnClosing(e);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _saveTimer?.Stop();
         _fileWatcher?.Dispose();
         _trayIcon?.Dispose();
         _iconExtractor.Dispose();
@@ -236,13 +257,24 @@ public partial class MainWindow : Window
 
     private void SaveGeometry()
     {
+        if (!IsLoaded || WindowState != WindowState.Normal) return;
         var height = _isContentCollapsed && _expandedWindowHeight > 0
             ? _expandedWindowHeight
             : ActualHeight;
         var width = _isContentCollapsed && _expandedWindowWidth > 0
             ? _expandedWindowWidth
             : ActualWidth;
-        _configMgr.SetWindowGeometry((int)Left, (int)Top, (int)width, (int)height);
+        var x = Left;
+        var y = Top;
+        // Persist the expanded window's origin, not the shifted bottom/right header.
+        if (_isContentCollapsed && CategoryLayout == CategoryLayoutBottom)
+            y -= Math.Max(0, height - ActualHeight);
+        if (_isContentCollapsed && CategoryLayout == CategoryLayoutRight)
+            x -= Math.Max(0, width - ActualWidth);
+        if (!double.IsFinite(x) || !double.IsFinite(y) ||
+            !double.IsFinite(width) || !double.IsFinite(height) || width <= 0 || height <= 0) return;
+        _configMgr.SetWindowGeometry((int)Math.Round(x), (int)Math.Round(y),
+            (int)Math.Round(width), (int)Math.Round(height));
     }
 
     private void SetContentCollapsed(bool collapsed)
